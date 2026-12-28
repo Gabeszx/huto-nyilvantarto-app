@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Mi van a hűtőben?</title>
+  <meta name="theme-color" content="#0b6375">
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"
+          integrity="sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx" crossorigin="anonymous"></script>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #eef3f4; }
+    body { display: flex; flex-direction: column; }
+    #kamera { flex: none; height: 38%; background: #0d1c20; }
+    #kamera[hidden] { display: none; }
+    video { display: block; width: 100%; height: 100%; object-fit: contain; }
+    video.tukor { transform: scaleX(-1); }
+    iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+  </style>
+</head>
+<body>
+  <div id="kamera" hidden><video id="video" playsinline muted></video></div>
+  <!-- Az Apps Script éles (/exec) telepítése. A Google kerete tiltja a kamerát, ezért az itt, a külső oldalon fut. -->
+  <iframe src="https://script.google.com/macros/s/AKfycbwyWH9HEI_ckBrtwOjfXp7cB53R2BCdO-VOscPag2NYVEJmnUTNYL3YRYy9dMy6EzgQ/exec"
+          title="Mi van a hűtőben?" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+  <script>
+    // Üzenetek az apptól: {huto:'szia'} és {huto:'kamera', irany:'user'|'environment'|''}
+    // Üzenetek az appnak: {huto:'burok'}, {huto:'kod', kod}, {huto:'kamhiba', ok}
+    const APP_EREDET = /^https:\/\/[\w-]+\.googleusercontent\.com$/;
+    const video = document.getElementById('video'), doboz = document.getElementById('kamera');
+    const vaszon = document.createElement('canvas');
+    let app = null, stream = null, sor = 0;
+
+    function bennunkVan(w) {
+      while (w && w !== w.parent) { w = w.parent; if (w === window) return true; }
+      return false;
+    }
+    function kuld(uzenet) { if (app) app.ablak.postMessage(uzenet, app.eredet); }
+
+    addEventListener('message', e => {
+      if (!e.data || !APP_EREDET.test(e.origin) || !bennunkVan(e.source)) return;
+      if (e.data.huto === 'szia') { stop(); app = { ablak: e.source, eredet: e.origin }; kuld({ huto: 'burok' }); }
+      if (e.data.huto === 'kamera' && app && e.source === app.ablak) {
+        ['user', 'environment'].includes(e.data.irany) ? start(e.data.irany) : stop();
+      }
+    });
+
+    function stop() {
+      sor++;
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      stream = null; video.srcObject = null; doboz.hidden = true;
+    }
+    async function start(irany) {
+      stop();
+      const s = sor;
+      try {
+        if (!navigator.mediaDevices) throw new Error('nem biztonságos (http) cím');
+        const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: irany, width: { ideal: 1280 } } });
+        if (s !== sor) return st.getTracks().forEach(t => t.stop());
+        stream = st; video.srcObject = st; video.className = irany === 'user' ? 'tukor' : ''; doboz.hidden = false;
+        await video.play();
+        nez(s);
+      } catch (e) {
+        if (s === sor) { stop(); kuld({ huto: 'kamhiba', ok: String(e.name === 'Error' ? e.message : e.name) }); }
+      }
+    }
+    // Minden észlelést átad; hogy mi számít új beolvasásnak, azt az app dönti el.
+    function nez(s) {
+      if (s !== sor) return;
+      if (video.videoWidth && window.jsQR) {
+        const r = Math.min(1, 900 / Math.max(video.videoWidth, video.videoHeight));
+        vaszon.width = video.videoWidth * r; vaszon.height = video.videoHeight * r;
+        const c = vaszon.getContext('2d', { willReadFrequently: true });
+        c.drawImage(video, 0, 0, vaszon.width, vaszon.height);
+        const d = c.getImageData(0, 0, vaszon.width, vaszon.height), q = jsQR(d.data, d.width, d.height);
+        if (q && q.data) kuld({ huto: 'kod', kod: q.data });
+      }
+      setTimeout(nez, 160, s);
+    }
+  </script>
+</body>
+</html>
