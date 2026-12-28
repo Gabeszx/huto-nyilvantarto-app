@@ -69,13 +69,25 @@
       if ((k.focusMode || []).includes('continuous')) sav.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
     }
 
-    // A böngésző saját kódolvasója, ahol van (Androidos Chrome); különben csak a jsQR dolgozik.
-    let beepitett = null;
-    if ('BarcodeDetector' in window) {
-      BarcodeDetector.getSupportedFormats()
-        .then(f => { if (f.includes('qr_code')) beepitett = new BarcodeDetector({ formats: ['qr_code'] }); })
-        .catch(() => {});
+    // A böngésző saját kódolvasója, ahol van (Androidos Chrome), különben a zxing. A jsQR (csak QR) a végső tartalék.
+    const FORMAK = ['qr_code', 'ean_13', 'ean_8', 'upc_a'];
+    let olvaso = null, olvasoHiba = 0;
+    function potOlvaso() {
+      olvaso = null;
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/ponyfill.js';
+      s.integrity = 'sha384-SC+eeXw6D/wcY+7WXZ/FOrAewXC8KjstorLGl/wE/i/pnh5n3WzfaIuDyOHylAof';
+      s.crossOrigin = 'anonymous';
+      s.onload = () => { olvaso = new BarcodeDetectionAPI.BarcodeDetector({ formats: FORMAK }); olvaso.pot = true; };
+      document.head.append(s);
     }
+    (async () => {
+      try {
+        const f = await BarcodeDetector.getSupportedFormats();
+        if (!FORMAK.every(x => f.includes(x))) throw 0;
+        olvaso = new BarcodeDetector({ formats: FORMAK });
+      } catch (e) { potOlvaso(); }
+    })();
 
     // A kép (sx, sy, sz, m) részét legfeljebb max képpontosra kicsinyítve nézi át.
     function jsqrResz(sx, sy, sz, m, max) {
@@ -87,11 +99,16 @@
       return q ? q.data : '';
     }
     async function keres(kor) {
-      if (beepitett) {
+      if (olvaso) {
         try {
-          const t = await beepitett.detect(video);
-          if (t.length) return t[0].rawValue;
-        } catch (e) { beepitett = null; }
+          // Ha a mi címkénk is látszik, az számít, nem a csomag vonalkódja.
+          const t = (await olvaso.detect(video)).map(x => x.rawValue);
+          olvasoHiba = 0;
+          if (t.length) return t.find(k => k.startsWith('HT-')) || t[0];
+        } catch (e) {
+          // Egy-egy hiba a kamera leállásakor is előjön; csak többszöri hiba után vált másik olvasóra.
+          if (stream && ++olvasoHiba >= 5) { olvasoHiba = 0; olvaso.pot ? olvaso = null : potOlvaso(); }
+        }
       }
       if (!window.jsQR) return '';
       const sz = video.videoWidth, m = video.videoHeight;
@@ -104,12 +121,15 @@
     }
 
     // Minden észlelést átad; hogy mi számít új beolvasásnak, azt az app dönti el.
+    // A vonalkódot könnyebb félreolvasni, ezért azt csak két egyező észlelés után adja át.
+    let elozoKod = '';
     async function nez(s, kor = 0) {
       if (s !== sor) return;
       if (video.videoWidth) {
         const kod = await keres(kor);
         if (s !== sor) return;
-        if (kod) kuld({ huto: 'kod', kod });
+        if (kod && (!/^\d+$/.test(kod) || kod === elozoKod)) kuld({ huto: 'kod', kod });
+        if (kod) elozoKod = kod;
       }
       setTimeout(nez, 100, s, kor + 1);
     }
