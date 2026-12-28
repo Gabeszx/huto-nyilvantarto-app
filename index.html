@@ -54,27 +54,64 @@
       const s = sor;
       try {
         if (!navigator.mediaDevices) throw new Error('nem biztonságos (http) cím');
-        const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: irany, width: { ideal: 1280 } } });
+        const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: irany, width: { ideal: 1920 }, height: { ideal: 1080 } } });
         if (s !== sor) return st.getTracks().forEach(t => t.stop());
         stream = st; video.srcObject = st; video.className = irany === 'user' ? 'tukor' : ''; doboz.hidden = false;
         await video.play();
+        folyamatosElesites(st.getVideoTracks()[0]);
         nez(s);
       } catch (e) {
         if (s === sor) { stop(); kuld({ huto: 'kamhiba', ok: String(e.name === 'Error' ? e.message : e.name) }); }
       }
     }
-    // Minden észlelést átad; hogy mi számít új beolvasásnak, azt az app dönti el.
-    function nez(s) {
-      if (s !== sor) return;
-      if (video.videoWidth && window.jsQR) {
-        const r = Math.min(1, 900 / Math.max(video.videoWidth, video.videoHeight));
-        vaszon.width = video.videoWidth * r; vaszon.height = video.videoHeight * r;
-        const c = vaszon.getContext('2d', { willReadFrequently: true });
-        c.drawImage(video, 0, 0, vaszon.width, vaszon.height);
-        const d = c.getImageData(0, 0, vaszon.width, vaszon.height), q = jsQR(d.data, d.width, d.height);
-        if (q && q.data) kuld({ huto: 'kod', kod: q.data });
+    function folyamatosElesites(sav) {
+      const k = sav.getCapabilities ? sav.getCapabilities() : {};
+      if ((k.focusMode || []).includes('continuous')) sav.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    }
+
+    // A böngésző saját kódolvasója, ahol van (Androidos Chrome); különben csak a jsQR dolgozik.
+    let beepitett = null;
+    if ('BarcodeDetector' in window) {
+      BarcodeDetector.getSupportedFormats()
+        .then(f => { if (f.includes('qr_code')) beepitett = new BarcodeDetector({ formats: ['qr_code'] }); })
+        .catch(() => {});
+    }
+
+    // A kép (sx, sy, sz, m) részét legfeljebb max képpontosra kicsinyítve nézi át.
+    function jsqrResz(sx, sy, sz, m, max) {
+      const r = Math.min(1, max / Math.max(sz, m));
+      vaszon.width = Math.round(sz * r); vaszon.height = Math.round(m * r);
+      const c = vaszon.getContext('2d', { willReadFrequently: true });
+      c.drawImage(video, sx, sy, sz, m, 0, 0, vaszon.width, vaszon.height);
+      const d = c.getImageData(0, 0, vaszon.width, vaszon.height), q = jsQR(d.data, d.width, d.height);
+      return q ? q.data : '';
+    }
+    async function keres(kor) {
+      if (beepitett) {
+        try {
+          const t = await beepitett.detect(video);
+          if (t.length) return t[0].rawValue;
+        } catch (e) { beepitett = null; }
       }
-      setTimeout(nez, 160, s);
+      if (!window.jsQR) return '';
+      const sz = video.videoWidth, m = video.videoHeight;
+      // Felváltva: a kép közepe eredeti felbontásban (távoli, kis kód), majd az egész kép kicsinyítve.
+      if (kor % 2 === 0) {
+        const o = Math.min(sz, m, 900);
+        return jsqrResz((sz - o) / 2, (m - o) / 2, o, o, o);
+      }
+      return jsqrResz(0, 0, sz, m, 900);
+    }
+
+    // Minden észlelést átad; hogy mi számít új beolvasásnak, azt az app dönti el.
+    async function nez(s, kor = 0) {
+      if (s !== sor) return;
+      if (video.videoWidth) {
+        const kod = await keres(kor);
+        if (s !== sor) return;
+        if (kod) kuld({ huto: 'kod', kod });
+      }
+      setTimeout(nez, 100, s, kor + 1);
     }
   </script>
 </body>
